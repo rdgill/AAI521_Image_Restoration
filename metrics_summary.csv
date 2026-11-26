@@ -1,0 +1,7 @@
+PSNR,SSIM,LPIPS,image,stage
+15.459,0.0653,0.9792,sample_0009.png,caidas/swin2SR-realworld-sr-x4-64-bsrgan-psnr (Zero-Shot)
+18.6343,0.6485,0.5358,sample_0010.png,caidas/swin2SR-realworld-sr-x4-64-bsrgan-psnr (Zero-Shot)
+11.7453,0.1971,0.5479,sample_0011.png,caidas/swin2SR-realworld-sr-x4-64-bsrgan-psnr (Zero-Shot)
+15.4222,0.0647,0.9726,sample_0009.png,caidas/swin2SR-realworld-sr-x4-64-bsrgan-psnr (Fine-Tuned)
+18.6765,0.6496,0.5416,sample_0010.png,caidas/swin2SR-realworld-sr-x4-64-bsrgan-psnr (Fine-Tuned)
+11.7381,0.1955,0.5588,sample_0011.png,caidas/swin2SR-realworld-sr-x4-64-bsrgan-psnr (Fine-Tuned)
