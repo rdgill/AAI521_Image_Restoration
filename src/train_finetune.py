@@ -1,7 +1,8 @@
-"""Transfer-learning fine-tuning script for Swin2SR Super-Resolution."""
+"""Transfer-learning fine-tuning and baseline benchmarking script for Swin2SR."""
 
 import argparse
 from pathlib import Path
+from typing import List
 
 import numpy as np
 import pandas as pd
@@ -18,9 +19,9 @@ from src.metrics import RestorationEvaluator
 class PairedSRDataset(Dataset):
     """Paired low-resolution and high-resolution dataset loader."""
 
-    def __init__(self, data_dir: Path, processor: AutoImageProcessor) -> None:
-        self.lr_paths = sorted((data_dir / "low_res").glob("*.png"))
-        self.hr_dir = data_dir / "clean"
+    def __init__(self, lr_paths: List[Path], hr_dir: Path, processor: AutoImageProcessor) -> None:
+        self.lr_paths = lr_paths
+        self.hr_dir = hr_dir
         self.processor = processor
 
     def __len__(self) -> int:
@@ -38,6 +39,34 @@ class PairedSRDataset(Dataset):
         return pixel_values, hr_tensor, lr_path.name
 
 
+def evaluate_sr_model(
+    model: Swin2SRForImageSuperResolution,
+    processor: AutoImageProcessor,
+    eval_paths: List[Path],
+    hr_dir: Path,
+    evaluator: RestorationEvaluator,
+    device: str,
+    tag: str,
+) -> pd.DataFrame:
+    """Run inference on held-out test images and return PSNR/SSIM/LPIPS records."""
+    model.eval()
+    records = []
+    for lr_path in eval_paths:
+        lr_img = Image.open(lr_path).convert("RGB")
+        hr_img = Image.open(hr_dir / lr_path.name).convert("RGB")
+
+        inputs = processor(lr_img, return_tensors="pt").to(device)
+        with torch.no_grad():
+            out = model(**inputs).reconstruction.squeeze().float().cpu().clamp_(0, 1).numpy()
+        restored = Image.fromarray((np.moveaxis(out, 0, -1) * 255.0).round().astype(np.uint8))
+
+        scores = evaluator.evaluate_pair(restored, hr_img)
+        scores["image"] = lr_path.name
+        scores["stage"] = tag
+        records.append(scores)
+    return pd.DataFrame(records)
+
+
 def finetune_swin2sr(
     data_dir: Path,
     checkpoint: str,
@@ -46,12 +75,23 @@ def finetune_swin2sr(
     lr: float = 1e-4,
     output_dir: Path = Path("results"),
 ) -> None:
-    """Fine-tune Swin2SR on paired dataset and log baseline vs. fine-tuned metrics."""
+    """Evaluate zero-shot baseline, fine-tune Swin2SR, and log comparative metrics."""
     device = "cuda" if torch.cuda.is_available() else "cpu"
     processor = AutoImageProcessor.from_pretrained(checkpoint)
     model = Swin2SRForImageSuperResolution.from_pretrained(checkpoint).to(device)
+    evaluator = RestorationEvaluator(device=device)
 
-    dataset = PairedSRDataset(data_dir, processor)
+    all_lr = sorted((data_dir / "low_res").glob("*.png"))
+    split_idx = max(1, int(0.8 * len(all_lr)))
+    train_paths = all_lr[:split_idx]
+    test_paths = all_lr[split_idx:] if split_idx < len(all_lr) else all_lr[-2:]
+
+    print(f"Evaluating zero-shot baseline on {len(test_paths)} held-out test images...")
+    df_baseline = evaluate_sr_model(
+        model, processor, test_paths, data_dir / "clean", evaluator, device, f"{checkpoint} (Zero-Shot)"
+    )
+
+    dataset = PairedSRDataset(train_paths, data_dir / "clean", processor)
     loader = DataLoader(dataset, batch_size=batch_size, shuffle=True)
 
     for name, param in model.named_parameters():
@@ -76,33 +116,23 @@ def finetune_swin2sr(
             optimizer.step()
             running_loss += loss.item()
 
-        print(f"Epoch {epoch} | L1 Loss: {running_loss / len(loader):.4f}")
+        print(f"Epoch {epoch} | Train L1 Loss: {running_loss / len(loader):.4f}")
 
     output_dir.mkdir(parents=True, exist_ok=True)
     save_path = output_dir / "swin2sr_finetuned"
     model.save_pretrained(save_path)
     processor.save_pretrained(save_path)
 
-    evaluator = RestorationEvaluator(device=device)
-    model.eval()
-    records = []
-    for lr_path in sorted((data_dir / "low_res").glob("*.png"))[:10]:
-        lr_img = Image.open(lr_path).convert("RGB")
-        hr_img = Image.open(data_dir / "clean" / lr_path.name).convert("RGB")
+    print(f"Evaluating fine-tuned model on {len(test_paths)} held-out test images...")
+    df_finetuned = evaluate_sr_model(
+        model, processor, test_paths, data_dir / "clean", evaluator, device, f"{checkpoint} (Fine-Tuned)"
+    )
 
-        inputs = processor(lr_img, return_tensors="pt").to(device)
-        with torch.no_grad():
-            out = model(**inputs).reconstruction.squeeze().float().cpu().clamp_(0, 1).numpy()
-        restored = Image.fromarray((np.moveaxis(out, 0, -1) * 255.0).round().astype(np.uint8))
-
-        scores = evaluator.evaluate_pair(restored, hr_img)
-        scores["image"] = lr_path.name
-        scores["model"] = f"{checkpoint}_finetuned"
-        records.append(scores)
-
-    df = pd.DataFrame(records)
-    df.to_csv(output_dir / "metrics_summary.csv", index=False)
-    print(df.mean(numeric_only=True))
+    df_all = pd.concat([df_baseline, df_finetuned], ignore_index=True)
+    df_all.to_csv(output_dir / "metrics_summary.csv", index=False)
+    print("
+Summary Comparison (Mean Metrics):")
+    print(df_all.groupby("stage")[["PSNR", "SSIM", "LPIPS"]].mean())
 
 
 if __name__ == "__main__":

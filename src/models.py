@@ -1,5 +1,6 @@
 """Unified Hugging Face wrappers for Inpainting, Denoising, Colorization, and SR."""
 
+from pathlib import Path
 from typing import Optional
 
 import cv2
@@ -16,6 +17,7 @@ class UnifiedRestorationStudio:
     def __init__(
         self,
         sr_checkpoint: str = "caidas/swin2SR-realworld-sr-x4-64-bsrgan-psnr",
+        denoise_checkpoint: str = "caidas/swinIR-denoising-color-50",
         inpaint_checkpoint: str = "runwayml/stable-diffusion-inpainting",
         device: Optional[str] = None,
     ) -> None:
@@ -23,10 +25,13 @@ class UnifiedRestorationStudio:
         self.dtype = torch.float16 if self.device == "cuda" else torch.float32
 
         self.sr_checkpoint = sr_checkpoint
+        self.denoise_checkpoint = denoise_checkpoint
         self.inpaint_checkpoint = inpaint_checkpoint
 
         self._sr_processor = None
         self._sr_model = None
+        self._denoise_processor = None
+        self._denoise_model = None
         self._inpaint_pipe = None
 
     def _load_sr(self) -> None:
@@ -36,6 +41,17 @@ class UnifiedRestorationStudio:
                 self.sr_checkpoint
             ).to(self.device)
             self._sr_model.eval()
+
+    def _load_denoiser(self) -> None:
+        if self._denoise_model is None:
+            try:
+                self._denoise_processor = AutoImageProcessor.from_pretrained(self.denoise_checkpoint)
+                self._denoise_model = Swin2SRForImageSuperResolution.from_pretrained(
+                    self.denoise_checkpoint
+                ).to(self.device)
+                self._denoise_model.eval()
+            except Exception:
+                self._denoise_model = "fallback_nlmeans"
 
     def _load_inpainting(self) -> None:
         if self._inpaint_pipe is None:
@@ -65,9 +81,17 @@ class UnifiedRestorationStudio:
         ).images[0]
         return result.resize(orig_size, Image.Resampling.BICUBIC)
 
-    @staticmethod
-    def denoise(image: Image.Image, strength: int = 10) -> Image.Image:
-        """Task 2: Edge-preserving denoising baseline (swap/augment with fine-tuned SwinIR)."""
+    def denoise(self, image: Image.Image, strength: int = 10) -> Image.Image:
+        """Task 2: Edge-preserving denoising via Hugging Face SwinIR with NLMeans fallback."""
+        self._load_denoiser()
+        if self._denoise_model != "fallback_nlmeans":
+            inputs = self._denoise_processor(image.convert("RGB"), return_tensors="pt").to(self.device)
+            with torch.no_grad():
+                outputs = self._denoise_model(**inputs)
+            out = outputs.reconstruction.data.squeeze().float().cpu().clamp_(0, 1).numpy()
+            out = (np.moveaxis(out, 0, -1) * 255.0).round().astype(np.uint8)
+            return Image.fromarray(out)
+
         rgb = np.array(image.convert("RGB"))
         denoised = cv2.fastNlMeansDenoisingColored(rgb, None, strength, strength, 7, 21)
         return Image.fromarray(denoised)
