@@ -1,4 +1,4 @@
-# Unified AI Historical Photo Restoration Studio (AAI-521 Final Project — Team 5)
+# Unified AI Historical Photo Restoration Studio (AAI-521 Final Project (Extra Credit) — Team 5
 
 **University of San Diego — Shiley-Marcos School of Engineering (MS in Applied Artificial Intelligence)**  
 **Team Members:** Ravdeep Singh Gill, Manish Nair, Vishakha Sharma  
